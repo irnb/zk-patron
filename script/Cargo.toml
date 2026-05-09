@@ -1,0 +1,56 @@
+[package]
+name = "zkgit-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zkgit"
+path = "src/bin/zkgit.rs"
+
+[[bin]]
+name = "build-elf"
+path = "src/bin/build_elf.rs"
+
+[dependencies]
+zkgit-lib = { workspace = true }
+
+# CLI / async / logging
+clap = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Encoding
+serde = { workspace = true }
+serde_json = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+
+# Crypto / git
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+ed25519-dalek = { workspace = true }
+git2 = { workspace = true }
+ssh-key = { workspace = true }
+tiny-keccak = { workspace = true }
+
+# Ethereum / ABI
+alloy-primitives = { workspace = true }
+alloy-sol-types = { workspace = true }
+alloy-provider = { workspace = true }
+alloy-signer-local = { workspace = true }
+alloy-network = { workspace = true }
+alloy-rpc-types-eth = { workspace = true }
+alloy-transport-http = { workspace = true }
+
+# HTTP for manifest fetch
+reqwest = { workspace = true }
+
+# SP1 host
+sp1-sdk = { workspace = true }
+sp1-build = { workspace = true }
+
+[build-dependencies]
+sp1-build = { workspace = true }

@@ -1,0 +1,22 @@
+[package]
+name = "zkgit-lib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared types and verification logic for the SP1 git-contribution claim vault"
+
+[dependencies]
+tiny-keccak = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+ed25519-dalek = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+alloy-sol-types = { workspace = true }
+alloy-primitives = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+hex-literal = "0.4"

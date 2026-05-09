@@ -1,0 +1,61 @@
+//! The private witness fed into the SP1 guest.
+//!
+//! Everything here is hidden by Groth16; only the values committed via
+//! `sp1_zkvm::io::commit_slice` (encoded in [`crate::public_values`]) are
+//! visible on chain.
+
+use serde::{Deserialize, Serialize};
+
+/// Public claim parameters that must match the on-chain `claim(...)` call.
+/// These are *not* private, but the guest needs them as inputs because the
+/// public-values commitment is built inside the proof.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimParams {
+    pub root_id: [u8; 32],
+    pub repo_set_root: [u8; 32],
+    pub period_id: u64,
+    pub recipient: [u8; 20],
+    pub claim_index: u64,
+    /// Wei amount (we use u128; reasonable upper bound for a single payout).
+    pub fixed_payout_amount_wei: u128,
+    pub chain_id: u64,
+    pub contract_address: [u8; 20],
+}
+
+/// One entry in the DAG path. The guest hashes `raw` to recompute its OID
+/// and trusts nothing in this struct otherwise.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DagEntry {
+    /// Raw bytes of the commit object as Git stores them (after zlib
+    /// inflation, before SHA-1 hashing).
+    pub raw_commit: Vec<u8>,
+}
+
+/// Private witness. Field naming matches PROTOCOL.md.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Witness {
+    // ---- repo record + Merkle inclusion ----
+    /// `keccak(HASH_DOMAIN_REPO_ID || canonical_url)`.
+    pub repo_id_hash: [u8; 32],
+    /// `keccak(branch_utf8)`.
+    pub branch_name_hash: [u8; 32],
+    /// 20-byte git SHA-1 — start of the strict DAG window (ancestor side).
+    pub start_head: [u8; 20],
+    /// 20-byte git SHA-1 — end of the strict DAG window (descendant side).
+    pub end_head: [u8; 20],
+    pub repo_salt: [u8; 32],
+    pub rules_hash: [u8; 32],
+    pub merkle_proof: Vec<[u8; 32]>,
+
+    // ---- DAG path: end_head == path[0], start_head == path[N-1] ----
+    pub path: Vec<DagEntry>,
+    /// Index in `path` of the claimed (signed) commit.
+    pub claimed_index: u32,
+
+    // ---- Fresh claim signature (PEM-armored SSH signature blob) ----
+    /// The signature output by `ssh-keygen -Y sign -n zk-git-claim-v1`.
+    pub claim_signature_pem: String,
+
+    // ---- Public claim parameters (non-secret but needed by guest) ----
+    pub claim: ClaimParams,
+}

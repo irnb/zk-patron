@@ -1,0 +1,39 @@
+# Rust
+target/
+**/*.rs.bk
+Cargo.lock
+
+# SP1
+elf/
+proofs/
+
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+contracts/lib/
+
+# Node / dapp
+node_modules/
+dapp/dist/
+dapp/.next/
+dapp/build/
+
+# Env / secrets
+.env
+.env.local
+*.pem
+*.key
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+
+# Local fixtures generated at runtime
+fixtures/repos/
+fixtures/manifests/*.json
+!fixtures/manifests/example.json
