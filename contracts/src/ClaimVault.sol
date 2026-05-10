@@ -23,13 +23,15 @@ contract ClaimVault {
     error UnknownRoot();
     error RootDisabled();
     error RootPeriodMismatch();
-    error ClaimIndexTooHigh();
     error NullifierUsed();
     error InsufficientVaultBalance();
     error PublicValuesMismatch(string field);
     error PublicValuesWrongLength();
     error VerifierNotSet();
     error PayoutFailed();
+    error EmptyVKey();
+    error UnknownPeriod();
+    error PeriodClaimCapReached();
 
     // ---------------------------------------------------------------------
     // Events
@@ -75,11 +77,20 @@ contract ClaimVault {
     /// SP1 program verification key for the zkgit guest program.
     bytes32 public programVKey;
 
+    /// `maxClaims` is the **total** number of payouts the vault will fund
+    /// during this period (across all contributors and roots). Each
+    /// successful `claim()` increments `claimedCount`; the period is
+    /// exhausted once `claimedCount == maxClaims`.
+    ///
+    /// Per-key uniqueness is enforced separately by the nullifier (which
+    /// mixes `claimIndex`), so a single contributor can claim multiple
+    /// times in the same period as long as the period cap allows.
     struct Period {
         uint256 start;
         uint256 end;
         uint256 fixedPayoutAmount;
         uint64 maxClaims;
+        uint64 claimedCount;
         bool active;
         bool exists;
     }
@@ -110,6 +121,7 @@ contract ClaimVault {
     // Construction
     // ---------------------------------------------------------------------
     constructor(address moderator_, address verifier_, bytes32 programVKey_) {
+        if (programVKey_ == bytes32(0)) revert EmptyVKey();
         moderator = moderator_;
         currentVerifier = verifier_;
         programVKey = programVKey_;
@@ -132,6 +144,7 @@ contract ClaimVault {
     // Moderator: configuration
     // ---------------------------------------------------------------------
     function setVerifier(address verifier_, bytes32 programVKey_) external onlyModerator {
+        if (programVKey_ == bytes32(0)) revert EmptyVKey();
         currentVerifier = verifier_;
         programVKey = programVKey_;
         emit VerifierUpdated(verifier_, programVKey_);
@@ -145,11 +158,15 @@ contract ClaimVault {
         uint64 maxClaims,
         bool active
     ) external onlyModerator {
+        // Preserve `claimedCount` across updates so a moderator editing
+        // metadata mid-period (e.g. extending `end`) doesn't reset the cap.
+        uint64 priorClaimedCount = periods[periodId].claimedCount;
         periods[periodId] = Period({
             start: start,
             end: end,
             fixedPayoutAmount: fixedPayoutAmount,
             maxClaims: maxClaims,
+            claimedCount: priorClaimedCount,
             active: active,
             exists: true
         });
@@ -163,6 +180,7 @@ contract ClaimVault {
         string calldata manifestUrl,
         bytes32 manifestHash
     ) external onlyModerator {
+        if (!periods[periodId].exists) revert UnknownPeriod();
         repoRoots[rootId] = RepoRoot({
             repoSetRoot: repoSetRoot,
             periodId: periodId,
@@ -222,7 +240,7 @@ contract ClaimVault {
         if (!r.enabled) revert RootDisabled();
         if (r.periodId != periodId) revert RootPeriodMismatch();
 
-        if (claimIndex >= p.maxClaims) revert ClaimIndexTooHigh();
+        if (p.claimedCount >= p.maxClaims) revert PeriodClaimCapReached();
         if (usedNullifiers[nullifier]) revert NullifierUsed();
         if (address(this).balance < p.fixedPayoutAmount) revert InsufficientVaultBalance();
 
@@ -261,6 +279,11 @@ contract ClaimVault {
 
         // Effects.
         usedNullifiers[nullifier] = true;
+        // Re-read storage Period and bump claimedCount (the local `p` was a
+        // memory copy so we have to write back to the mapping directly).
+        unchecked {
+            periods[periodId].claimedCount = p.claimedCount + 1;
+        }
 
         // Interaction.
         (bool ok,) = payable(recipient).call{value: p.fixedPayoutAmount}("");
