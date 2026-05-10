@@ -10,7 +10,7 @@
 
 use crate::{
     claim_msg::build_claim_message,
-    constants::{MAX_DAG_PATH, SSH_NAMESPACE_CLAIM, SSH_NAMESPACE_GIT},
+    constants::{KEY_FP_MESSAGE, MAX_DAG_PATH, SSH_NAMESPACE_CLAIM, SSH_NAMESPACE_GIT, SSH_NAMESPACE_KEY_FP},
     git_obj::{commit_oid, parse_commit, GitObjError},
     manifest::compute_leaf,
     merkle::verify_proof,
@@ -30,8 +30,8 @@ pub enum VerifyError {
     EndHeadMismatch,
     #[error("path[N-1] OID does not match startHead")]
     StartHeadMismatch,
-    #[error("path[{i}] is not a parent of path[{prev}]", prev = i.saturating_sub(1))]
-    BrokenLink { i: usize },
+    #[error("path[{i}] is not the first parent of path[{prev}]", prev = i.saturating_sub(1))]
+    NotFirstParent { i: usize },
     #[error("claimedIndex out of range")]
     ClaimedIndexOutOfRange,
     #[error("claimed commit has no SSH signature")]
@@ -40,7 +40,9 @@ pub enum VerifyError {
     BadCommitSignature(#[source] SshSigError),
     #[error("fresh claim signature verify failed: {0}")]
     BadClaimSignature(#[source] SshSigError),
-    #[error("fresh claim signature pubkey != commit signature pubkey")]
+    #[error("key-fingerprint signature verify failed: {0}")]
+    BadKeyFingerprintSignature(#[source] SshSigError),
+    #[error("fresh claim / commit / key-fingerprint signature pubkeys disagree")]
     PubkeyMismatch,
     #[error("repo merkle inclusion proof failed")]
     BadMerkleProof,
@@ -79,11 +81,14 @@ pub fn verify(w: &Witness) -> Result<PublicValuesStruct, VerifyError> {
         return Err(VerifyError::StartHeadMismatch);
     }
 
-    // Strict ancestry: each path[i+1] must appear in path[i].parents.
+    // Strict first-parent ancestry: each path[i+1] must be the FIRST
+    // parent of path[i]. v1 only supports default-branch first-parent
+    // history; merge-side branches are out of scope (see
+    // docs/PROTOCOL.md).
     for i in 1..oids.len() {
         let prev_parents = &parsed[i - 1].parents;
-        if !prev_parents.contains(&oids[i]) {
-            return Err(VerifyError::BrokenLink { i });
+        if prev_parents.first() != Some(&oids[i]) {
+            return Err(VerifyError::NotFirstParent { i });
         }
     }
 
@@ -112,6 +117,20 @@ pub fn verify(w: &Witness) -> Result<PublicValuesStruct, VerifyError> {
         return Err(VerifyError::PubkeyMismatch);
     }
 
+    // ---- Key-fingerprint signature (deterministic per key) ----
+    // The contributor signs a fixed message; Ed25519 determinism makes the
+    // resulting 64-byte signature a per-key secret that observers cannot
+    // brute-force from public commit data.
+    let (kfp_pubkey, kfp_sig_bytes) = ssh_sig::verify_pem_extended(
+        &w.key_fingerprint_signature_pem,
+        SSH_NAMESPACE_KEY_FP,
+        KEY_FP_MESSAGE,
+    ).map_err(VerifyError::BadKeyFingerprintSignature)?;
+    if kfp_pubkey != commit_pubkey {
+        return Err(VerifyError::PubkeyMismatch);
+    }
+    let key_id = nullifier::key_id_from_fp_sig(&kfp_sig_bytes);
+
     // ---- Merkle inclusion of the repo record ----
     let leaf = compute_leaf(
         &w.repo_id_hash,
@@ -127,7 +146,7 @@ pub fn verify(w: &Witness) -> Result<PublicValuesStruct, VerifyError> {
 
     // ---- Nullifier ----
     let null = nullifier::nullifier(
-        &commit_pubkey,
+        &key_id,
         &w.repo_id_hash,
         w.claim.period_id,
         w.claim.claim_index,

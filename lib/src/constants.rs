@@ -24,6 +24,19 @@ pub const HASH_DOMAIN_REPO_ID: &[u8] = b"zk-git-repo-id-v1";
 /// (`ssh-keygen -Y sign -n <namespace>`).
 pub const SSH_NAMESPACE_CLAIM: &str = "zk-git-claim-v1";
 
+/// Namespace expected on the SSH signature used to derive a per-key
+/// fingerprint (the unguessable secret that goes into the nullifier).
+pub const SSH_NAMESPACE_KEY_FP: &str = "zk-git-key-fp-v1";
+
+/// The fixed message the contributor signs once with their SSH key to
+/// produce the deterministic key-fingerprint signature. Bound to v1 so a
+/// future protocol revision can rotate fingerprints without colliding.
+pub const KEY_FP_MESSAGE: &[u8] = b"zk-git-key-fingerprint-v1";
+
+/// Domain tag for deriving the 32-byte `key_id` from the raw 64-byte
+/// Ed25519 key-fingerprint signature.
+pub const HASH_DOMAIN_KEY_ID: &[u8] = b"zk-git-key-id-v1";
+
 /// Namespace used by Git for commit signatures.
 pub const SSH_NAMESPACE_GIT: &str = "git";
 

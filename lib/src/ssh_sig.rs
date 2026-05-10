@@ -146,6 +146,18 @@ pub fn parse_blob(blob: &[u8]) -> Result<ParsedSshSig, SshSigError> {
 /// On success returns the 32-byte Ed25519 public key (the "hidden signing
 /// pubkey").
 pub fn verify_pem(pem: &str, expected_namespace: &str, message: &[u8]) -> Result<[u8; 32], SshSigError> {
+    let (pk, _sig) = verify_pem_extended(pem, expected_namespace, message)?;
+    Ok(pk)
+}
+
+/// Like [`verify_pem`] but also returns the raw 64-byte Ed25519 signature
+/// from the SSHSIG blob. Used for the key-fingerprint derivation that
+/// feeds the nullifier.
+pub fn verify_pem_extended(
+    pem: &str,
+    expected_namespace: &str,
+    message: &[u8],
+) -> Result<([u8; 32], [u8; 64]), SshSigError> {
     let blob = pem_to_blob(pem)?;
     let parsed = parse_blob(&blob)?;
     if parsed.namespace != expected_namespace {
@@ -154,16 +166,13 @@ pub fn verify_pem(pem: &str, expected_namespace: &str, message: &[u8]) -> Result
     if parsed.hash_alg != SSH_SIG_HASH_ALG {
         return Err(SshSigError::UnsupportedHash(parsed.hash_alg));
     }
-    // Hash the message with sha512.
     let msg_hash = sha512(message);
-
-    // Build the signed-data blob.
     let signed = signed_data(&parsed.namespace, &parsed.hash_alg, &msg_hash);
 
     let vk = VerifyingKey::from_bytes(&parsed.pubkey).map_err(|_| SshSigError::BadSignature)?;
     let sig = Signature::from_bytes(&parsed.sig);
     vk.verify(&signed, &sig).map_err(|_| SshSigError::BadSignature)?;
-    Ok(parsed.pubkey)
+    Ok((parsed.pubkey, parsed.sig))
 }
 
 /// Construct the bytes that an Ed25519 signer commits to.

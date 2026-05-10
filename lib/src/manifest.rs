@@ -241,13 +241,24 @@ pub fn build_manifest(
     })
 }
 
-/// `manifestHash` posted on-chain: keccak of the canonical JSON serialization
-/// of the manifest. We use `serde_json` with a stable field order via the
-/// `serde` derive (insertion order of fields in the struct), so output is
-/// deterministic across builders that use this crate.
+/// `manifestHash` posted on-chain: `keccak256` of the **canonical compact
+/// JSON serialization** of the manifest.
+///
+/// Field order is the declaration order of [`Manifest`] / [`RepoRecord`],
+/// which is stable as long as those structs are not reordered. Callers
+/// publishing a manifest must serve the bytes produced by
+/// [`canonical_json`] (or `script::manifest_io::save_manifest`) so that
+/// downstream `keccak256(fetched_bytes) == manifestHash`.
+///
+/// Note: this is *not* RFC 8785 JCS — it is a serde-derive determinism
+/// contract scoped to this crate. Switching to JCS is future work.
 pub fn manifest_hash(manifest: &Manifest) -> [u8; 32] {
-    let json = serde_json::to_vec(manifest).expect("serializing manifest");
-    keccak(&json)
+    keccak(&canonical_json(manifest))
+}
+
+/// The canonical compact JSON bytes corresponding to [`manifest_hash`].
+pub fn canonical_json(manifest: &Manifest) -> Vec<u8> {
+    serde_json::to_vec(manifest).expect("serializing manifest")
 }
 
 #[cfg(test)]

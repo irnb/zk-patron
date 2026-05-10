@@ -56,6 +56,13 @@ pub struct Witness {
     /// The signature output by `ssh-keygen -Y sign -n zk-git-claim-v1`.
     pub claim_signature_pem: String,
 
+    // ---- Key-fingerprint signature (PEM-armored SSH signature blob) ----
+    /// `ssh-keygen -Y sign -n zk-git-key-fp-v1 -f <key>` over
+    /// [`crate::constants::KEY_FP_MESSAGE`]. The 64-byte raw Ed25519
+    /// signature inside this blob is the unguessable secret that becomes
+    /// the `key_id` mixed into the nullifier preimage.
+    pub key_fingerprint_signature_pem: String,
+
     // ---- Public claim parameters (non-secret but needed by guest) ----
     pub claim: ClaimParams,
 }
