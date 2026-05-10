@@ -135,6 +135,7 @@ cargo build --release -p zkgit-host
 
 # End-to-end against a local chain
 ./scripts/e2e.sh         # fast — uses MockSP1Verifier
+./scripts/e2e_real_cli.sh   # ~minutes — full contributor CLI path with mock SP1 (real ssh-keygen + git + manifest + zkgit prove)
 ./scripts/e2e_real.sh    # ~18 min — real Groth16 proof + real SP1VerifierGroth16
 ```
 
