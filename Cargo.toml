@@ -1,6 +1,6 @@
 [workspace]
-members = ["lib", "script"]
-exclude  = ["program"]
+members = ["lib", "core/host"]
+exclude  = ["core/guest"]
 resolver = "2"
 
 [workspace.package]
@@ -33,19 +33,20 @@ thiserror = "1.0"
 anyhow = "1.0"
 
 # SP1
-sp1-build = "5.0.0"
-sp1-sdk = "5.0.0"
+sp1-build = "5.2.4"
+sp1-sdk = "5.1.0"
 sp1-zkvm = "5.0.0"
 
 # Host-only
 clap = { version = "4.5", features = ["derive"] }
 tokio = { version = "1.40", features = ["macros", "rt-multi-thread"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
-alloy-provider = { version = "0.5", default-features = false }
+alloy-provider = { version = "0.5", default-features = false, features = ["reqwest", "reqwest-rustls-tls"] }
 alloy-signer-local = "0.5"
 alloy-network = "0.5"
 alloy-rpc-types-eth = "0.5"
 alloy-transport-http = { version = "0.5", default-features = false, features = ["reqwest", "reqwest-rustls-tls"] }
+alloy-contract = "0.5"
 git2 = "0.19"
 ssh-key = { version = "0.6", features = ["ed25519"] }
 tracing = "0.1"

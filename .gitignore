@@ -1,7 +1,7 @@
 # Rust
 target/
 **/*.rs.bk
-Cargo.lock
+# Cargo.lock is committed (we ship binaries: `zkgit`, `mock-artifact`, etc.)
 
 # SP1
 elf/
@@ -32,8 +32,12 @@ Thumbs.db
 # Editor
 .vscode/
 .idea/
+.claude/
 
-# Local fixtures generated at runtime
-fixtures/repos/
-fixtures/manifests/*.json
-!fixtures/manifests/example.json
+# Per-run e2e artifacts (logs, addresses, manifests, proofs, summaries)
+scripts/runs/
+
+# Local example data generated at runtime
+examples/repos/
+examples/manifests/*.json
+!examples/manifests/example.json
