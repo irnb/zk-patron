@@ -71,7 +71,10 @@
             start_head || end_head || repo_salt || rules_hash)`,
    `verify_proof(leaf, merkle_proof, repoSetRoot)`.
 7. **Nullifier** — `keccak(HASH_DOMAIN_NULLIFIER || key_id ||
-   repo_id_hash || period_id || claim_index || contract_address || chain_id)`.
+   repo_id_hash || period_id || contract_address || chain_id)`.
+   `claim_index` is intentionally **not** mixed in: a single SSH key can
+   collect at most one reward per `(repo_set, period)` because a second
+   submission produces the same nullifier and reverts on `NullifierUsed`.
 
 ## V1 constraints
 

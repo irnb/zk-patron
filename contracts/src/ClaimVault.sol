@@ -82,9 +82,14 @@ contract ClaimVault {
     /// successful `claim()` increments `claimedCount`; the period is
     /// exhausted once `claimedCount == maxClaims`.
     ///
-    /// Per-key uniqueness is enforced separately by the nullifier (which
-    /// mixes `claimIndex`), so a single contributor can claim multiple
-    /// times in the same period as long as the period cap allows.
+    /// The nullifier no longer mixes `claimIndex`, so a single
+    /// contributor can claim **at most once** per `(rootId, period)` —
+    /// a second submission from the same SSH key in the same period
+    /// produces the same nullifier and reverts on `NullifierUsed`.
+    /// `claimIndex` remains as a sub-index for slot accounting / future
+    /// use (it is bound into the SSH claim signature and cross-checked
+    /// against the public values), but it does **not** enable multiple
+    /// claims per key.
     struct Period {
         uint256 start;
         uint256 end;
@@ -216,7 +221,11 @@ contract ClaimVault {
     /// @param rootId        The repo-set root identifier (per-manifest).
     /// @param periodId      The active period the claim is for.
     /// @param recipient     The native-asset recipient.
-    /// @param claimIndex    Per-(rootId,periodId) sub-index, must be < maxClaims.
+    /// @param claimIndex    Per-(rootId,periodId) sub-index. Bound into the
+    ///                      SSH claim signature and cross-checked against
+    ///                      the public values; serves as a slot tag only
+    ///                      and does not gate uniqueness (the nullifier
+    ///                      already binds the (key, period) pair).
     /// @param nullifier     Disclosed nullifier; reverts if already used.
     /// @param proofBytes    SP1 Groth16 proof bytes.
     /// @param publicValues  ABI-encoded `PublicValuesStruct` from the guest.

@@ -127,7 +127,7 @@ cast send <vault-address> "donate()" --value <amount> --rpc-url <rpc>
 ```sh
 # Lib + contracts only (no SP1 toolchain needed)
 SP1_SKIP_BUILD=1 cargo test --workspace
-( cd contracts && forge test -vv )
+( cd contracts && forge test --offline -vv )
 
 # Full build including the SP1 guest ELF (Docker required)
 cargo build --release -p zkgit-host

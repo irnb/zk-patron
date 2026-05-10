@@ -149,7 +149,6 @@ pub fn verify(w: &Witness) -> Result<PublicValuesStruct, VerifyError> {
         &key_id,
         &w.repo_id_hash,
         w.claim.period_id,
-        w.claim.claim_index,
         &w.claim.contract_address,
         w.claim.chain_id,
     );
