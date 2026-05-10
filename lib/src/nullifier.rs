@@ -4,7 +4,6 @@
 //!                    || hidden_key_id (32 bytes)
 //!                    || hidden_canonical_repo_id_hash (32 bytes)
 //!                    || period_id (32 bytes BE)
-//!                    || claim_index (8 bytes BE)
 //!                    || contract_address (20 bytes)
 //!                    || chain_id (32 bytes BE) )`
 //!
@@ -20,6 +19,15 @@
 //! pairs and brute-forces the nullifier preimage.
 //!
 //! The repo id hash is `keccak(HASH_DOMAIN_REPO_ID || canonical_url)`.
+//!
+//! Note: `claim_index` is **not** part of the preimage. The same
+//! `(key_id, repo_id, period_id, contract, chain_id)` tuple always yields
+//! the same nullifier, so a single SSH key can collect at most one reward
+//! per `(repo_set, period)` — a second submission reverts on
+//! `NullifierUsed` regardless of the `claim_index` value supplied. The
+//! `claim_index` parameter remains in the public values and contract ABI
+//! as a slot tag for future use, but it does not participate in nullifier
+//! uniqueness.
 
 use crate::{
     constants::{HASH_DOMAIN_KEY_ID, HASH_DOMAIN_NULLIFIER},
@@ -36,14 +44,11 @@ pub fn nullifier(
     hidden_key_id: &[u8; 32],
     hidden_repo_id_hash: &[u8; 32],
     period_id: u64,
-    claim_index: u64,
     contract_address: &[u8; 20],
     chain_id: u64,
 ) -> [u8; 32] {
     let mut period_be = [0u8; 32];
     period_be[24..].copy_from_slice(&period_id.to_be_bytes());
-
-    let claim_be = claim_index.to_be_bytes();
 
     let mut chain_be = [0u8; 32];
     chain_be[24..].copy_from_slice(&chain_id.to_be_bytes());
@@ -53,7 +58,6 @@ pub fn nullifier(
         hidden_key_id,
         hidden_repo_id_hash,
         &period_be,
-        &claim_be,
         contract_address,
         &chain_be,
     ])
@@ -68,13 +72,31 @@ mod tests {
         let kid = [1u8; 32];
         let rid = [2u8; 32];
         let addr = [3u8; 20];
-        let n0 = nullifier(&kid, &rid, 1, 0, &addr, 31337);
-        let n1 = nullifier(&kid, &rid, 1, 1, &addr, 31337);
-        let n_other_kid = nullifier(&[9u8; 32], &rid, 1, 0, &addr, 31337);
-        let n_other_period = nullifier(&kid, &rid, 2, 0, &addr, 31337);
-        assert_ne!(n0, n1);
+        let n0 = nullifier(&kid, &rid, 1, &addr, 31337);
+        let n_other_kid = nullifier(&[9u8; 32], &rid, 1, &addr, 31337);
+        let n_other_period = nullifier(&kid, &rid, 2, &addr, 31337);
+        let n_other_kid_and_period = nullifier(&[9u8; 32], &rid, 2, &addr, 31337);
         assert_ne!(n0, n_other_kid);
         assert_ne!(n0, n_other_period);
+        // Two different (key_id, period) pairs still differ.
+        assert_ne!(n_other_kid, n_other_period);
+        assert_ne!(n0, n_other_kid_and_period);
+    }
+
+    #[test]
+    fn same_key_same_period_yields_same_nullifier() {
+        // The whole point of the post-fix design: dropping `claim_index`
+        // from the preimage means a single contributor cannot mint a
+        // fresh nullifier just by changing their submitted slot index.
+        // Two calls with identical (key_id, repo_id, period, contract,
+        // chain_id) MUST collide so the second one reverts on
+        // `NullifierUsed` at the contract layer.
+        let kid = [1u8; 32];
+        let rid = [2u8; 32];
+        let addr = [3u8; 20];
+        let n_a = nullifier(&kid, &rid, 1, &addr, 31337);
+        let n_b = nullifier(&kid, &rid, 1, &addr, 31337);
+        assert_eq!(n_a, n_b);
     }
 
     #[test]

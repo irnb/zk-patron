@@ -65,7 +65,6 @@ fn main() -> Result<()> {
         &hidden_key_id,
         &repo_id_hash,
         args.period_id,
-        args.claim_index,
         &contract,
         args.chain_id,
     );
