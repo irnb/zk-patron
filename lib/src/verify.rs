@@ -60,6 +60,12 @@ pub enum VerifyError {
     NotFirstParentInBranch { i: usize },
     #[error("merge_dive.signed_index out of range in branch_path")]
     SignedIndexOutOfRangeInBranch,
+    #[error("merge_dive.trunk_join_index must be > merge_index")]
+    TrunkJoinIndexNotAfterMerge,
+    #[error("merge_dive.trunk_join_index out of range in trunk path")]
+    TrunkJoinIndexOutOfRange,
+    #[error("branch_path[N-1].parents[0] does not equal path[trunk_join_index].oid")]
+    BranchPathDoesNotJoinTrunk,
     #[error(transparent)]
     GitObj(#[from] GitObjError),
 }
@@ -166,6 +172,28 @@ pub fn verify(w: &Witness) -> Result<PublicValuesStruct, VerifyError> {
                 if prev_parents.first() != Some(&branch_oids[i]) {
                     return Err(VerifyError::NotFirstParentInBranch { i });
                 }
+            }
+
+            // Trunk-join: the LAST branch entry's first parent must be a
+            // trunk commit STRICTLY older than the merge — i.e. the
+            // merge-base. This bounds `branch_path` to the commits the
+            // PR introduced, so an attacker cannot walk past the
+            // merge-base into the trunk's pre-PR history and smuggle an
+            // old signed commit in as a fresh PR contribution.
+            if d.trunk_join_index <= d.merge_index {
+                return Err(VerifyError::TrunkJoinIndexNotAfterMerge);
+            }
+            if (d.trunk_join_index as usize) >= w.path.len() {
+                return Err(VerifyError::TrunkJoinIndexOutOfRange);
+            }
+            let last_branch_parents = &branch_parsed[d.branch_path.len() - 1].parents;
+            // If the last branch entry has no parent at all (it's the
+            // repo's root commit), there is no trunk-join — reject.
+            // Otherwise require its first parent to equal the named
+            // trunk-join OID.
+            match last_branch_parents.first() {
+                Some(p) if p == &oids[d.trunk_join_index as usize] => {}
+                _ => return Err(VerifyError::BranchPathDoesNotJoinTrunk),
             }
 
             // Pick the signed commit inside the branch.

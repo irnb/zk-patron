@@ -612,7 +612,10 @@ fn fails_when_claimed_commit_is_unsigned() {
 //
 // The trunk path is `[end_head=B, M, A, start]` (first-parent only,
 // strict). The dive supplies `branch_path = [P]`, with `merge_index = 1`
-// (M's position in the trunk path) and `signed_index = 0`.
+// (M's position in the trunk path) and `signed_index = 0`. The
+// merge-base is `start` (P's first parent), at trunk index 3 — so
+// `trunk_join_index = 3` (>1 = merge_index) and the verifier's
+// trunk-join check passes: P.parents[0] == path[3].oid == start_oid.
 
 /// Build the standard 4-commit-trunk + 1-commit-branch fixture used by
 /// the dive tests. Returns all the commit raws and oids needed to stitch
@@ -760,6 +763,8 @@ fn verifies_when_signed_commit_is_in_branch_via_merge_dive() {
         merge_index: 1,
         branch_path: vec![DagEntry { raw_commit: f.p_raw.clone() }],
         signed_index: 0,
+        // P.parents[0] == start_oid == path[3].oid; 3 > merge_index 1.
+        trunk_join_index: 3,
     };
 
     let witness = Witness {
@@ -808,6 +813,7 @@ fn fails_when_merge_dive_points_to_non_merge_commit() {
         merge_index: 2,
         branch_path: vec![DagEntry { raw_commit: f.p_raw.clone() }],
         signed_index: 0,
+        trunk_join_index: 3, // not reached — NotAMergeCommit fires first
     };
 
     let witness = Witness {
@@ -857,6 +863,7 @@ fn fails_when_branch_path_first_oid_does_not_match_parents_1() {
         merge_index: 1,
         branch_path: vec![DagEntry { raw_commit: f.start_raw.clone() }],
         signed_index: 0,
+        trunk_join_index: 3, // not reached — BranchEntryOidMismatch fires first
     };
 
     let witness = Witness {
@@ -921,6 +928,7 @@ fn fails_when_branch_path_internal_first_parent_broken() {
             DagEntry { raw_commit: q_raw },           // BUG: not P.parents[0]
         ],
         signed_index: 0,
+        trunk_join_index: 3, // not reached — NotFirstParentInBranch fires first
     };
 
     let witness = Witness {
@@ -956,4 +964,303 @@ fn fails_when_branch_path_internal_first_parent_broken() {
     let s = format!("{err}");
     assert!(s.contains("first parent of branch_path[0]") || s.contains("NotFirstParentInBranch"),
         "expected NotFirstParentInBranch {{ i: 1 }}, got: {s}");
+}
+
+// --- trunk-join-index regressions ----------------------------------------
+//
+// These guard against the attack where a contributor with a key that
+// signed any old commit on main's pre-period history opens a trivial PR
+// today, then walks `branch_path` past the merge-base into main's old
+// history and points `signed_index` at the years-old signed commit. The
+// fix: `branch_path` must terminate at a trunk commit STRICTLY older
+// than the merge (the merge-base), bounding the eligible commit set to
+// the PR-introduced commits.
+
+#[test]
+fn fails_when_branch_path_does_not_join_trunk() {
+    // branch_path[N-1].parents[0] is some random OID that does NOT
+    // appear in the trunk path at trunk_join_index. Expect
+    // BranchPathDoesNotJoinTrunk.
+    let f = build_merge_fixture(0xA1);
+    let env = build_dive_env(&f.key, f.start_oid, f.b_oid);
+
+    // P.parents[0] == start_oid (path[3].oid). Picking trunk_join_index =
+    // 2 names commit A on the trunk; but P.parents[0] is start, not A.
+    // The verifier walks past merge_index/range checks (merge_index=1 < 2,
+    // 2 < path.len()=4) and then fails the OID-equality check.
+    let dive = MergeDive {
+        merge_index: 1,
+        branch_path: vec![DagEntry { raw_commit: f.p_raw.clone() }],
+        signed_index: 0,
+        trunk_join_index: 2, // names commit A; P.parents[0] is start (idx 3)
+    };
+
+    let witness = Witness {
+        repo_id_hash: env.repo_id,
+        branch_name_hash: env.branch_hash,
+        start_head: f.start_oid,
+        end_head: f.b_oid,
+        repo_salt: env.repo_salt,
+        rules_hash: env.rules_hash,
+        merkle_proof: vec![],
+        path: vec![
+            DagEntry { raw_commit: f.b_raw },
+            DagEntry { raw_commit: f.merge_raw },
+            DagEntry { raw_commit: f.a_raw },
+            DagEntry { raw_commit: f.start_raw },
+        ],
+        claimed_index: 0,
+        merge_dive: Some(dive),
+        claim_signature_pem: env.claim_sig_pem,
+        key_fingerprint_signature_pem: env.kfp_sig_pem,
+        claim: ClaimParams {
+            root_id: env.root_id,
+            repo_set_root: env.leaf,
+            period_id: env.period_id,
+            recipient: env.recipient,
+            claim_index: env.claim_index,
+            fixed_payout_amount_wei: env.payout,
+            chain_id: env.chain_id,
+            contract_address: env.contract,
+        },
+    };
+    let err = verify(&witness).unwrap_err();
+    let s = format!("{err}");
+    assert!(
+        s.contains("does not equal path[trunk_join_index]")
+            || s.contains("BranchPathDoesNotJoinTrunk"),
+        "expected BranchPathDoesNotJoinTrunk, got: {s}"
+    );
+}
+
+#[test]
+fn fails_when_trunk_join_index_not_after_merge() {
+    // trunk_join_index <= merge_index. Expect TrunkJoinIndexNotAfterMerge.
+    let f = build_merge_fixture(0xA1);
+    let env = build_dive_env(&f.key, f.start_oid, f.b_oid);
+
+    let dive = MergeDive {
+        merge_index: 1,
+        branch_path: vec![DagEntry { raw_commit: f.p_raw.clone() }],
+        signed_index: 0,
+        trunk_join_index: 1, // == merge_index
+    };
+
+    let witness = Witness {
+        repo_id_hash: env.repo_id,
+        branch_name_hash: env.branch_hash,
+        start_head: f.start_oid,
+        end_head: f.b_oid,
+        repo_salt: env.repo_salt,
+        rules_hash: env.rules_hash,
+        merkle_proof: vec![],
+        path: vec![
+            DagEntry { raw_commit: f.b_raw },
+            DagEntry { raw_commit: f.merge_raw },
+            DagEntry { raw_commit: f.a_raw },
+            DagEntry { raw_commit: f.start_raw },
+        ],
+        claimed_index: 0,
+        merge_dive: Some(dive),
+        claim_signature_pem: env.claim_sig_pem,
+        key_fingerprint_signature_pem: env.kfp_sig_pem,
+        claim: ClaimParams {
+            root_id: env.root_id,
+            repo_set_root: env.leaf,
+            period_id: env.period_id,
+            recipient: env.recipient,
+            claim_index: env.claim_index,
+            fixed_payout_amount_wei: env.payout,
+            chain_id: env.chain_id,
+            contract_address: env.contract,
+        },
+    };
+    let err = verify(&witness).unwrap_err();
+    let s = format!("{err}");
+    assert!(
+        s.contains("must be > merge_index")
+            || s.contains("TrunkJoinIndexNotAfterMerge"),
+        "expected TrunkJoinIndexNotAfterMerge, got: {s}"
+    );
+}
+
+#[test]
+fn fails_when_trunk_join_index_out_of_range() {
+    // trunk_join_index >= path.len(). Expect TrunkJoinIndexOutOfRange.
+    let f = build_merge_fixture(0xA1);
+    let env = build_dive_env(&f.key, f.start_oid, f.b_oid);
+
+    let dive = MergeDive {
+        merge_index: 1,
+        branch_path: vec![DagEntry { raw_commit: f.p_raw.clone() }],
+        signed_index: 0,
+        trunk_join_index: 4, // path.len() == 4 — out of range
+    };
+
+    let witness = Witness {
+        repo_id_hash: env.repo_id,
+        branch_name_hash: env.branch_hash,
+        start_head: f.start_oid,
+        end_head: f.b_oid,
+        repo_salt: env.repo_salt,
+        rules_hash: env.rules_hash,
+        merkle_proof: vec![],
+        path: vec![
+            DagEntry { raw_commit: f.b_raw },
+            DagEntry { raw_commit: f.merge_raw },
+            DagEntry { raw_commit: f.a_raw },
+            DagEntry { raw_commit: f.start_raw },
+        ],
+        claimed_index: 0,
+        merge_dive: Some(dive),
+        claim_signature_pem: env.claim_sig_pem,
+        key_fingerprint_signature_pem: env.kfp_sig_pem,
+        claim: ClaimParams {
+            root_id: env.root_id,
+            repo_set_root: env.leaf,
+            period_id: env.period_id,
+            recipient: env.recipient,
+            claim_index: env.claim_index,
+            fixed_payout_amount_wei: env.payout,
+            chain_id: env.chain_id,
+            contract_address: env.contract,
+        },
+    };
+    let err = verify(&witness).unwrap_err();
+    let s = format!("{err}");
+    assert!(
+        s.contains("trunk_join_index out of range")
+            || s.contains("TrunkJoinIndexOutOfRange"),
+        "expected TrunkJoinIndexOutOfRange, got: {s}"
+    );
+}
+
+#[test]
+fn fails_when_branch_path_walks_into_pre_period_history() {
+    // The full attack: trunk window is bounded; a contributor with an
+    // old key signs an ancient commit C on the trunk's pre-period
+    // history; today they open a trivial PR (merge M) and submit a
+    // witness whose branch_path "walks" from M.parents[1] back through
+    // a fake chain into ancient history, pointing signed_index at C.
+    //
+    // Simulated here by having the branch_path[N-1] commit's first
+    // parent be an ancient OID that is NOT in the trunk window, while
+    // the witness names some valid trunk_join_index. The verifier must
+    // reject because the OID does not match path[trunk_join_index].
+    let f = build_merge_fixture(0xA1);
+    let env = build_dive_env(&f.key, f.start_oid, f.b_oid);
+
+    // Build "ancient" commit C: lives outside the trunk window. The
+    // witness *claims* trunk_join_index = 3 (start), but the actual
+    // first parent of P_anc is C (an OID not in the trunk path).
+    let c_raw = build_payload(&CommitInput {
+        tree_hex: empty_tree_hex(),
+        parents_hex: &[],
+        author: "Ancient <a@example.com> 1500000000 +0000",
+        committer: "Ancient <a@example.com> 1500000000 +0000",
+        message: "ancient signed commit (pre-period)",
+    });
+    let c_oid = commit_oid(&c_raw);
+    let c_hex = hex::encode(c_oid);
+
+    // P_anc is signed by `key` (so signed_index lookup would succeed if
+    // the trunk-join check were absent). Its first parent points at C,
+    // not at any commit in the trunk window.
+    let p_anc_raw = build_signed_commit(
+        &CommitInput {
+            tree_hex: empty_tree_hex(),
+            parents_hex: &[&c_hex],
+            author: "Alice <a@example.com> 1700000080 +0000",
+            committer: "Alice <a@example.com> 1700000080 +0000",
+            message: "PR commit pointing into pre-period history",
+        },
+        &f.key,
+    );
+    let p_anc_oid = commit_oid(&p_anc_raw);
+    let p_anc_hex = hex::encode(p_anc_oid);
+
+    // Rebuild the merge commit so that its parents[1] is p_anc instead
+    // of P. The merge's first parent is still A so the trunk
+    // first-parent walk succeeds.
+    let a_oid = commit_oid(&f.a_raw);
+    let a_hex = hex::encode(a_oid);
+    let merge_raw = build_payload(&CommitInput {
+        tree_hex: empty_tree_hex(),
+        parents_hex: &[&a_hex, &p_anc_hex],
+        author: "Alice <a@example.com> 1700000100 +0000",
+        committer: "Alice <a@example.com> 1700000100 +0000",
+        message: "Merge PR (rerouted)",
+    });
+    let merge_oid = commit_oid(&merge_raw);
+    let merge_hex = hex::encode(merge_oid);
+    // Rebuild B on top of the new merge so the trunk window is
+    // self-consistent.
+    let b_raw = build_payload(&CommitInput {
+        tree_hex: empty_tree_hex(),
+        parents_hex: &[&merge_hex],
+        author: "Alice <a@example.com> 1700000200 +0000",
+        committer: "Alice <a@example.com> 1700000200 +0000",
+        message: "trunk B (rerouted)",
+    });
+    let b_oid = commit_oid(&b_raw);
+
+    // Re-derive the merkle leaf with the new b_oid.
+    let leaf = keccak_many(&[
+        HASH_DOMAIN_REPO_LEAF,
+        &env.repo_id,
+        &env.branch_hash,
+        &f.start_oid,
+        &b_oid,
+        &env.repo_salt,
+        &env.rules_hash,
+    ]);
+
+    // The attack: branch_path = [p_anc]. p_anc.parents[0] = c_oid,
+    // which is NOT in the trunk path. The witness lies about the
+    // trunk_join: it claims `3` (start) but p_anc never points there.
+    let dive = MergeDive {
+        merge_index: 1,
+        branch_path: vec![DagEntry { raw_commit: p_anc_raw }],
+        signed_index: 0,
+        trunk_join_index: 3, // start — but p_anc.parents[0] is c_oid, not start_oid
+    };
+
+    let witness = Witness {
+        repo_id_hash: env.repo_id,
+        branch_name_hash: env.branch_hash,
+        start_head: f.start_oid,
+        end_head: b_oid,
+        repo_salt: env.repo_salt,
+        rules_hash: env.rules_hash,
+        merkle_proof: vec![],
+        path: vec![
+            DagEntry { raw_commit: b_raw },
+            DagEntry { raw_commit: merge_raw },
+            DagEntry { raw_commit: f.a_raw },
+            DagEntry { raw_commit: f.start_raw },
+        ],
+        claimed_index: 0,
+        merge_dive: Some(dive),
+        claim_signature_pem: env.claim_sig_pem,
+        key_fingerprint_signature_pem: env.kfp_sig_pem,
+        claim: ClaimParams {
+            root_id: env.root_id,
+            repo_set_root: leaf,
+            period_id: env.period_id,
+            recipient: env.recipient,
+            claim_index: env.claim_index,
+            fixed_payout_amount_wei: env.payout,
+            chain_id: env.chain_id,
+            contract_address: env.contract,
+        },
+    };
+    let _ = c_raw; // silence unused: shows the attacker's "C" exists as a sibling-history concept
+
+    let err = verify(&witness).unwrap_err();
+    let s = format!("{err}");
+    assert!(
+        s.contains("does not equal path[trunk_join_index]")
+            || s.contains("BranchPathDoesNotJoinTrunk"),
+        "expected BranchPathDoesNotJoinTrunk for pre-period walk, got: {s}"
+    );
 }

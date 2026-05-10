@@ -44,11 +44,27 @@ pub struct MergeDive {
     /// Index in `Witness::path` of the merge commit on the trunk that we
     /// dive from. `path[merge_index].parents.len()` must be >= 2.
     pub merge_index: u32,
-    /// First-parent chain inside the PR branch. `branch_path[0]`'s OID
-    /// must equal `path[merge_index].parents[1]`.
+    /// First-parent chain inside the PR branch, exclusive of the
+    /// merge-base. `branch_path[0]`'s OID must equal
+    /// `path[merge_index].parents[1]`. The first parent of the LAST
+    /// entry must equal `path[trunk_join_index].oid` — i.e. the walk
+    /// terminates at the merge-base, which lives on the trunk strictly
+    /// older than the merge commit.
     pub branch_path: Vec<DagEntry>,
     /// Index in `branch_path` of the claimed signed commit.
     pub signed_index: u32,
+    /// Index in the trunk `Witness::path` of the merge-base — the
+    /// commit at which the PR branched off the trunk. The last entry
+    /// in `branch_path` must have its first parent equal to
+    /// `path[trunk_join_index].oid`. Constraint:
+    /// `merge_index < trunk_join_index < path.len()`.
+    ///
+    /// This bounds the PR-introduced commit set: the eligible signed
+    /// commit must live strictly between the merge-base and the
+    /// PR-tip, so an old commit from the project's main-history that
+    /// happens to be reachable via first-parent from `parents[1]`
+    /// cannot be passed off as a fresh PR contribution.
+    pub trunk_join_index: u32,
 }
 
 /// Private witness. Field naming matches PROTOCOL.md.

@@ -44,7 +44,7 @@
 | `merkle_proof`         | sorted-pair Keccak Merkle path into `repoSetRoot`                         |
 | `path[]`               | raw commit objects from `endHead → … → startHead` (≤ 256 entries)         |
 | `claimed_index`        | index in `path` of the claimed signed commit (ignored when `merge_dive` is set) |
-| `merge_dive`           | optional one-hop dive into a PR branch via `parents[1]` of a merge commit on the trunk (see below) |
+| `merge_dive`           | optional one-hop dive into a PR branch via `parents[1]` of a merge commit on the trunk; carries `merge_index`, `branch_path`, `signed_index`, and `trunk_join_index` (see below) |
 | `claim_signature_pem`  | `ssh-keygen -Y sign -n zk-git-claim-v1` over `build_claim_message(...)`   |
 | `key_fingerprint_signature_pem` | `ssh-keygen -Y sign -n zk-git-key-fp-v1` over `KEY_FP_MESSAGE` (deterministic per key — drives the nullifier) |
 
@@ -69,7 +69,14 @@
    - `branch_path[0].oid == path[merge_index].parents[1]`,
    - each `branch_path[i+1].oid == branch_path[i].parents[0]`
      (first-parent walk **inside** the PR branch),
-   - `merge_dive.signed_index < branch_path.len()`.
+   - `merge_dive.signed_index < branch_path.len()`,
+   - `merge_index < merge_dive.trunk_join_index < path.len()`,
+   - `branch_path[N-1].parents[0] == path[trunk_join_index].oid`
+     (the PR's merge-base is on the trunk within the period window).
+     This bounds `branch_path` to the commits introduced by the PR
+     (between merge-base and PR-tip, exclusive of the merge-base) so
+     an old commit from the trunk's pre-period history cannot be
+     smuggled in as a fake PR contribution.
 
    When `merge_dive` is present, the SSH commit-signature check (step 3)
    runs on `branch_path[signed_index]` instead of
