@@ -1,0 +1,15 @@
+{
+  "root_id_hex": "0x000000000000000000000000000000000000000000000000000000000000beef",
+  "period_id": 1,
+  "generated_at": "2026-05-09T00:00:00Z",
+  "repos": [
+    {
+      "original_url": "https://github.com/example/sample",
+      "branch": "main",
+      "start_head_hex": "0x0000000000000000000000000000000000000000",
+      "end_head_hex":   "0xffffffffffffffffffffffffffffffffffffffff",
+      "repo_salt_hex":  "0x1111111111111111111111111111111111111111111111111111111111111111",
+      "rules_hash_hex": "0x2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  ]
+}
