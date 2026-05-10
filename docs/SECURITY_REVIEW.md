@@ -18,7 +18,7 @@
 | Manifest hash equals the bytes a contributor fetches                              | `save_manifest` writes compact JSON; `manifest_hash == keccak(file)` |
 | Witness path cannot be unbounded                                                  | `MAX_DAG_PATH = 256` constant; CLI checks before proving         |
 | Re-used nullifier reverts                                                         | `usedNullifiers` set in storage                                  |
-| `claimIndex >= maxClaims` reverts                                                 | `ClaimVault.claim`                                               |
+| `period.claimedCount >= maxClaims` reverts (period-wide cap)                      | `ClaimVault.claim` reverts `PeriodClaimCapReached`               |
 | Underfunded vault reverts                                                         | `ClaimVault.claim`                                               |
 | Reentrancy on payout                                                              | "Effects then interaction" + no further state writes after call  |
 | Wasted Groth16 proves on stale args                                               | `script::preflight` reads on-chain state before `prove_groth16`  |
