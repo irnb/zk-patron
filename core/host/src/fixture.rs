@@ -135,6 +135,7 @@ impl FixtureBuilder {
                 DagEntry { raw_commit: start_raw },
             ],
             claimed_index: 1,
+            merge_dive: None,
             claim_signature_pem: claim_sig_pem,
             key_fingerprint_signature_pem: key_fp_pem,
             claim: ClaimParams {

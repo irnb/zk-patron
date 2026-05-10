@@ -13,7 +13,7 @@
 | Disabled roots cannot be claimed                                                  | `ClaimVault.claim` reverts `RootDisabled`                        |
 | Verifier update invalidates old artifacts                                         | `setVerifier` overwrites `currentVerifier` + `programVKey`       |
 | Moderator cannot withdraw donations                                               | No withdraw path exists in `ClaimVault`                          |
-| Strict first-parent ancestry only                                                 | `verify::verify` requires `parents[0] == next_oid` (`NotFirstParent`) |
+| Trunk first-parent ancestry only (one explicit one-hop dive into a PR branch)     | `verify::verify` requires `parents[0] == next_oid` on the trunk (`NotFirstParent`); optional `merge_dive` is checked separately and bounded by `MAX_DAG_PATH` |
 | Builder picks the claimant's commit (not first signer)                            | `witness_builder::pick_signed_commit(path, claimant_pubkey)`     |
 | Manifest hash equals the bytes a contributor fetches                              | `save_manifest` writes compact JSON; `manifest_hash == keccak(file)` |
 | Witness path cannot be unbounded                                                  | `MAX_DAG_PATH = 256` constant; CLI checks before proving         |
@@ -40,6 +40,17 @@
 | **P0** real SP1 build claimed broken | Already fixed (`core/guest/Cargo.toml` at `../../lib`). `cargo metadata` resolves `zkgit-lib -> $ROOT/lib`. The reviewer's snapshot was stale. Real e2e re-confirmed end-to-end with the new path. |
 | **P1** `maxClaims` did not cap total claims | Added `Period.claimedCount` (uint64); replaced per-key `claimIndex < maxClaims` check with period-wide `claimedCount < maxClaims`. New errors `PeriodClaimCapReached`. New tests `test_Revert_PeriodClaimCapReached` (cap caps total) and `test_PeriodClaimedCount_IncrementsPerSuccessfulClaim` (counter visible via getter). `claim_index` stays in the nullifier preimage so a single key can still claim multiple times until the period is exhausted. |
 | Earlier ask: see deployment args + moderator actions in run logs | Shell now logs constructor args (`moderator`, `verifier`, `programVKey`) and per-call moderator action params (`createOrUpdatePeriod`, `addRepoRoot`) before each tx. Shown in `scripts/runs/<TS>-<flavor>/log.txt`. |
+
+## Audit response (2026-05-10, third pass — PR-merge-commit dive)
+
+| Finding | Resolution |
+| ------- | ---------- |
+| **Coverage** v1's strict-first-parent-only verifier excluded the GitHub-mainstream `git merge --no-ff` PR workflow — signed commits live behind `parents[1]` of a merge commit on the trunk, which a first-parent walk never visits. README markets the system to OSS contributors but the verifier accepted only direct-to-default committers. | Added an optional `Witness::merge_dive` ([`MergeDive { merge_index, branch_path, signed_index }`](../lib/src/witness.rs)) describing a single one-hop dive from the trunk first-parent chain into a PR branch via `parents[1]` of a merge commit. The verifier reuses `MAX_DAG_PATH` for the dive's `branch_path`, requires `branch_path[0].oid == path[merge_index].parents[1]`, and enforces a first-parent walk inside the branch. New regressions in `lib/tests/verify_e2e.rs`: `verifies_when_signed_commit_is_in_branch_via_merge_dive`, `fails_when_merge_dive_points_to_non_merge_commit`, `fails_when_branch_path_first_oid_does_not_match_parents_1`, `fails_when_branch_path_internal_first_parent_broken`. The pre-existing `fails_when_path_goes_through_second_parent` regression still passes — the trunk's strict first-parent invariant is unchanged. |
+| **Risk** witness lies about which trunk entry is a merge commit | The verifier parses the merge commit's bytes from `path[merge_index]` and checks `parents.len() >= 2` (`NotAMergeCommit`). The OID of the merge commit is already chained into the trunk first-parent walk, so a witness cannot substitute a different commit at `merge_index`. |
+| **Risk** the branch path could be unbounded | Capped at `MAX_DAG_PATH = 256` (`BranchPathTooLong`). Same constant as the trunk path; the witness builder also stops walking at `MAX_DAG_PATH` so no oversized witnesses are produced. |
+| **Risk** witness sneaks a second-parent step on the TRUNK by mislabelling it as a dive | The trunk's first-parent loop runs unchanged before the dive is consulted; `NotFirstParent` still fires on any second-parent step embedded in `path`. The dive only operates inside `branch_path`, never on `path`. |
+| **Risk** witness chooses a different signed commit than the claimant's key | The host pre-filters by the claimant's pubkey when building the witness; the verifier independently re-checks pubkey identity across commit / claim / kfp signatures (`PubkeyMismatch`). |
+| **Squash and rebase merges** | Out of scope — those merge styles destroy the original commit signature on the default branch (squash creates a brand-new commit; rebase replays with new SHAs that no longer match the SSH signature), so SSH-signature verification is fundamentally impossible without a different identity model. Documented in `PROTOCOL.md` § "V1 constraints". |
 
 ## Open follow-ups (post-v1)
 

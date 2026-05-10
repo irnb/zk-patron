@@ -20,7 +20,7 @@ use zkgit_lib::{
     hashing::{keccak, keccak_many},
     merkle::build_proof,
     verify::verify,
-    witness::{ClaimParams, DagEntry, Witness},
+    witness::{ClaimParams, DagEntry, MergeDive, Witness},
 };
 
 // --- ssh signature construction helpers ---------------------------------
@@ -262,6 +262,7 @@ fn full_pipeline_succeeds() {
             DagEntry { raw_commit: start_raw },
         ],
         claimed_index: 1,
+        merge_dive: None,
         claim_signature_pem: claim_sig_pem,
         key_fingerprint_signature_pem: make_ssh_sig_pem(&key, SSH_NAMESPACE_KEY_FP, KEY_FP_MESSAGE),
         claim: ClaimParams {
@@ -353,6 +354,7 @@ fn fails_on_wrong_key_for_claim_signature() {
             DagEntry { raw_commit: start_raw },
         ],
         claimed_index: 0,
+        merge_dive: None,
         claim_signature_pem: bad_sig,
         // Use the *commit* key for the fingerprint so we deterministically
         // hit the claim-pubkey mismatch (not a fingerprint-pubkey mismatch).
@@ -436,6 +438,7 @@ fn fails_when_key_fingerprint_signature_uses_different_key() {
             DagEntry { raw_commit: start_raw },
         ],
         claimed_index: 0,
+        merge_dive: None,
         claim_signature_pem: claim_sig,
         key_fingerprint_signature_pem: forged_kfp,
         claim: ClaimParams {
@@ -536,6 +539,7 @@ fn fails_when_path_goes_through_second_parent() {
             DagEntry { raw_commit: start_raw },
         ],
         claimed_index: 0,
+        merge_dive: None,
         claim_signature_pem: make_ssh_sig_pem(&key, SSH_NAMESPACE_CLAIM, &claim_msg),
         key_fingerprint_signature_pem: make_ssh_sig_pem(&key, SSH_NAMESPACE_KEY_FP, KEY_FP_MESSAGE),
         claim: ClaimParams {
@@ -577,6 +581,7 @@ fn fails_when_claimed_commit_is_unsigned() {
         merkle_proof: vec![],
         path: vec![DagEntry { raw_commit: unsigned }],
         claimed_index: 0,
+        merge_dive: None,
         claim_signature_pem: String::new(),
         key_fingerprint_signature_pem: String::new(),
         claim: ClaimParams {
@@ -596,4 +601,359 @@ fn fails_when_claimed_commit_is_unsigned() {
         s.contains("no SSH signature") || s.contains("Unsigned") || s.contains("ClaimedCommit"),
         "unexpected: {s}",
     );
+}
+
+// --- merge-dive (PR-merge-commit) tests ----------------------------------
+//
+// Topology used by the dive tests:
+//
+//   trunk:   start <- A <- M (merge) <- B = end_head
+//   PR-side: M.parents[1] = P (signed by `key`), P.parents[0] = start
+//
+// The trunk path is `[end_head=B, M, A, start]` (first-parent only,
+// strict). The dive supplies `branch_path = [P]`, with `merge_index = 1`
+// (M's position in the trunk path) and `signed_index = 0`.
+
+/// Build the standard 4-commit-trunk + 1-commit-branch fixture used by
+/// the dive tests. Returns all the commit raws and oids needed to stitch
+/// a witness.
+struct MergeFixture {
+    key: SigningKey,
+    start_raw: Vec<u8>,
+    a_raw: Vec<u8>,
+    merge_raw: Vec<u8>,
+    b_raw: Vec<u8>,
+    p_raw: Vec<u8>,
+    start_oid: [u8; 20],
+    b_oid: [u8; 20],
+}
+
+fn build_merge_fixture(seed: u8) -> MergeFixture {
+    let key = key_from_seed(seed);
+
+    // start (no parent)
+    let start_raw = build_payload(&CommitInput {
+        tree_hex: empty_tree_hex(),
+        parents_hex: &[],
+        author: "Alice <a@example.com> 1700000000 +0000",
+        committer: "Alice <a@example.com> 1700000000 +0000",
+        message: "start",
+    });
+    let start_oid = commit_oid(&start_raw);
+    let start_hex = hex::encode(start_oid);
+
+    // A on trunk (parent=start, unsigned)
+    let a_raw = build_payload(&CommitInput {
+        tree_hex: empty_tree_hex(),
+        parents_hex: &[&start_hex],
+        author: "Alice <a@example.com> 1700000050 +0000",
+        committer: "Alice <a@example.com> 1700000050 +0000",
+        message: "trunk A",
+    });
+    let a_oid = commit_oid(&a_raw);
+    let a_hex = hex::encode(a_oid);
+
+    // P on PR branch (parent=start, SIGNED — this is what we want to claim)
+    let p_raw = build_signed_commit(
+        &CommitInput {
+            tree_hex: empty_tree_hex(),
+            parents_hex: &[&start_hex],
+            author: "Alice <a@example.com> 1700000080 +0000",
+            committer: "Alice <a@example.com> 1700000080 +0000",
+            message: "pr commit (signed)",
+        },
+        &key,
+    );
+    let p_oid = commit_oid(&p_raw);
+    let p_hex = hex::encode(p_oid);
+
+    // Merge commit on trunk: parents = [A, P] (first parent A keeps the
+    // trunk first-parent chain; P is the PR-branch tip). Unsigned.
+    let merge_raw = build_payload(&CommitInput {
+        tree_hex: empty_tree_hex(),
+        parents_hex: &[&a_hex, &p_hex],
+        author: "Alice <a@example.com> 1700000100 +0000",
+        committer: "Alice <a@example.com> 1700000100 +0000",
+        message: "Merge PR",
+    });
+    let merge_oid = commit_oid(&merge_raw);
+    let merge_hex = hex::encode(merge_oid);
+
+    // B on trunk (parent=merge, unsigned)
+    let b_raw = build_payload(&CommitInput {
+        tree_hex: empty_tree_hex(),
+        parents_hex: &[&merge_hex],
+        author: "Alice <a@example.com> 1700000200 +0000",
+        committer: "Alice <a@example.com> 1700000200 +0000",
+        message: "trunk B",
+    });
+    let b_oid = commit_oid(&b_raw);
+
+    MergeFixture { key, start_raw, a_raw, merge_raw, b_raw, p_raw, start_oid, b_oid }
+}
+
+/// Build the boilerplate non-DAG fields shared by the dive tests.
+struct DiveEnv {
+    repo_id: [u8; 32],
+    branch_hash: [u8; 32],
+    leaf: [u8; 32],
+    claim_sig_pem: String,
+    kfp_sig_pem: String,
+    repo_salt: [u8; 32],
+    rules_hash: [u8; 32],
+    chain_id: u64,
+    contract: [u8; 20],
+    recipient: [u8; 20],
+    claim_index: u64,
+    period_id: u64,
+    payout: u128,
+    root_id: [u8; 32],
+}
+
+fn build_dive_env(key: &SigningKey, start_oid: [u8; 20], b_oid: [u8; 20]) -> DiveEnv {
+    let canonical = "https://github.com/example/sample";
+    let repo_id = repo_id_hash(canonical);
+    let branch_hash = keccak(b"main");
+    let repo_salt = [0xa1u8; 32];
+    let rules_hash = [0xc1u8; 32];
+    let leaf = keccak_many(&[
+        HASH_DOMAIN_REPO_LEAF,
+        &repo_id,
+        &branch_hash,
+        &start_oid,
+        &b_oid,
+        &repo_salt,
+        &rules_hash,
+    ]);
+
+    let chain_id = 31337u64;
+    let contract = [0xab; 20];
+    let recipient = [0xbe; 20];
+    let claim_index = 0u64;
+    let period_id = 7u64;
+    let payout: u128 = 1;
+    let root_id = [0x10; 32];
+
+    let mut payout_be = [0u8; 32];
+    payout_be[16..].copy_from_slice(&payout.to_be_bytes());
+    let claim_msg = build_claim_message(
+        chain_id, contract, root_id, period_id, recipient, claim_index, payout_be,
+    );
+    let claim_sig_pem = make_ssh_sig_pem(key, SSH_NAMESPACE_CLAIM, &claim_msg);
+    let kfp_sig_pem = make_ssh_sig_pem(key, SSH_NAMESPACE_KEY_FP, KEY_FP_MESSAGE);
+
+    DiveEnv {
+        repo_id, branch_hash, leaf, claim_sig_pem, kfp_sig_pem,
+        repo_salt, rules_hash, chain_id, contract, recipient, claim_index,
+        period_id, payout, root_id,
+    }
+}
+
+#[test]
+fn verifies_when_signed_commit_is_in_branch_via_merge_dive() {
+    // Happy path: signed commit P lives behind parents[1] of M on trunk.
+    let f = build_merge_fixture(0xA1);
+    let env = build_dive_env(&f.key, f.start_oid, f.b_oid);
+
+    let dive = MergeDive {
+        // trunk path = [B (idx 0), merge (idx 1), A (idx 2), start (idx 3)]
+        merge_index: 1,
+        branch_path: vec![DagEntry { raw_commit: f.p_raw.clone() }],
+        signed_index: 0,
+    };
+
+    let witness = Witness {
+        repo_id_hash: env.repo_id,
+        branch_name_hash: env.branch_hash,
+        start_head: f.start_oid,
+        end_head: f.b_oid,
+        repo_salt: env.repo_salt,
+        rules_hash: env.rules_hash,
+        merkle_proof: vec![],
+        path: vec![
+            DagEntry { raw_commit: f.b_raw },
+            DagEntry { raw_commit: f.merge_raw },
+            DagEntry { raw_commit: f.a_raw },
+            DagEntry { raw_commit: f.start_raw },
+        ],
+        claimed_index: 0, // ignored when merge_dive is set
+        merge_dive: Some(dive),
+        claim_signature_pem: env.claim_sig_pem,
+        key_fingerprint_signature_pem: env.kfp_sig_pem,
+        claim: ClaimParams {
+            root_id: env.root_id,
+            repo_set_root: env.leaf,
+            period_id: env.period_id,
+            recipient: env.recipient,
+            claim_index: env.claim_index,
+            fixed_payout_amount_wei: env.payout,
+            chain_id: env.chain_id,
+            contract_address: env.contract,
+        },
+    };
+    let pv = verify(&witness).expect("dive verify");
+    assert_eq!(pv.recipient.0 .0, env.recipient);
+    assert_eq!(pv.periodId.to_string(), env.period_id.to_string());
+}
+
+#[test]
+fn fails_when_merge_dive_points_to_non_merge_commit() {
+    // merge_index points to a commit on the trunk that has < 2 parents
+    // (here: A, with one parent). Expect NotAMergeCommit.
+    let f = build_merge_fixture(0xA1);
+    let env = build_dive_env(&f.key, f.start_oid, f.b_oid);
+
+    let dive = MergeDive {
+        // path[2] is A (single-parent), not a merge commit.
+        merge_index: 2,
+        branch_path: vec![DagEntry { raw_commit: f.p_raw.clone() }],
+        signed_index: 0,
+    };
+
+    let witness = Witness {
+        repo_id_hash: env.repo_id,
+        branch_name_hash: env.branch_hash,
+        start_head: f.start_oid,
+        end_head: f.b_oid,
+        repo_salt: env.repo_salt,
+        rules_hash: env.rules_hash,
+        merkle_proof: vec![],
+        path: vec![
+            DagEntry { raw_commit: f.b_raw },
+            DagEntry { raw_commit: f.merge_raw },
+            DagEntry { raw_commit: f.a_raw },
+            DagEntry { raw_commit: f.start_raw },
+        ],
+        claimed_index: 0,
+        merge_dive: Some(dive),
+        claim_signature_pem: env.claim_sig_pem,
+        key_fingerprint_signature_pem: env.kfp_sig_pem,
+        claim: ClaimParams {
+            root_id: env.root_id,
+            repo_set_root: env.leaf,
+            period_id: env.period_id,
+            recipient: env.recipient,
+            claim_index: env.claim_index,
+            fixed_payout_amount_wei: env.payout,
+            chain_id: env.chain_id,
+            contract_address: env.contract,
+        },
+    };
+    let err = verify(&witness).unwrap_err();
+    let s = format!("{err}");
+    assert!(s.contains("not a merge commit") || s.contains("NotAMergeCommit"),
+        "expected NotAMergeCommit, got: {s}");
+}
+
+#[test]
+fn fails_when_branch_path_first_oid_does_not_match_parents_1() {
+    // branch_path[0] is a wrong commit (the trunk start, not the PR tip P).
+    let f = build_merge_fixture(0xA1);
+    let env = build_dive_env(&f.key, f.start_oid, f.b_oid);
+
+    // Use start_raw as the branch_path[0] — its oid is start_oid, which is
+    // NOT equal to merge_parents[1] (which is P's oid).
+    let dive = MergeDive {
+        merge_index: 1,
+        branch_path: vec![DagEntry { raw_commit: f.start_raw.clone() }],
+        signed_index: 0,
+    };
+
+    let witness = Witness {
+        repo_id_hash: env.repo_id,
+        branch_name_hash: env.branch_hash,
+        start_head: f.start_oid,
+        end_head: f.b_oid,
+        repo_salt: env.repo_salt,
+        rules_hash: env.rules_hash,
+        merkle_proof: vec![],
+        path: vec![
+            DagEntry { raw_commit: f.b_raw },
+            DagEntry { raw_commit: f.merge_raw },
+            DagEntry { raw_commit: f.a_raw },
+            DagEntry { raw_commit: f.start_raw },
+        ],
+        claimed_index: 0,
+        merge_dive: Some(dive),
+        claim_signature_pem: env.claim_sig_pem,
+        key_fingerprint_signature_pem: env.kfp_sig_pem,
+        claim: ClaimParams {
+            root_id: env.root_id,
+            repo_set_root: env.leaf,
+            period_id: env.period_id,
+            recipient: env.recipient,
+            claim_index: env.claim_index,
+            fixed_payout_amount_wei: env.payout,
+            chain_id: env.chain_id,
+            contract_address: env.contract,
+        },
+    };
+    let err = verify(&witness).unwrap_err();
+    let s = format!("{err}");
+    assert!(s.contains("OID does not match") || s.contains("BranchEntryOidMismatch"),
+        "expected BranchEntryOidMismatch, got: {s}");
+}
+
+#[test]
+fn fails_when_branch_path_internal_first_parent_broken() {
+    // Build a 2-element branch_path where branch_path[1] is NOT
+    // branch_path[0].parents[0]. We extend the standard fixture with a
+    // signed PR commit Q (parent=start) on top of P (so P.parent[0]=start
+    // not Q). Then we set branch_path = [P, Q]: P's first parent is
+    // `start_oid`, but we put Q (a different commit) at index 1.
+    let f = build_merge_fixture(0xA1);
+    let env = build_dive_env(&f.key, f.start_oid, f.b_oid);
+
+    // Build Q with a different parent and message so its oid differs from
+    // start_oid (otherwise it would by accident match P.parents[0]).
+    let q_raw = build_payload(&CommitInput {
+        tree_hex: empty_tree_hex(),
+        parents_hex: &[],
+        author: "Alice <a@example.com> 1700000999 +0000",
+        committer: "Alice <a@example.com> 1700000999 +0000",
+        message: "unrelated Q",
+    });
+
+    let dive = MergeDive {
+        merge_index: 1,
+        branch_path: vec![
+            DagEntry { raw_commit: f.p_raw.clone() }, // OK: matches parents[1]
+            DagEntry { raw_commit: q_raw },           // BUG: not P.parents[0]
+        ],
+        signed_index: 0,
+    };
+
+    let witness = Witness {
+        repo_id_hash: env.repo_id,
+        branch_name_hash: env.branch_hash,
+        start_head: f.start_oid,
+        end_head: f.b_oid,
+        repo_salt: env.repo_salt,
+        rules_hash: env.rules_hash,
+        merkle_proof: vec![],
+        path: vec![
+            DagEntry { raw_commit: f.b_raw },
+            DagEntry { raw_commit: f.merge_raw },
+            DagEntry { raw_commit: f.a_raw },
+            DagEntry { raw_commit: f.start_raw },
+        ],
+        claimed_index: 0,
+        merge_dive: Some(dive),
+        claim_signature_pem: env.claim_sig_pem,
+        key_fingerprint_signature_pem: env.kfp_sig_pem,
+        claim: ClaimParams {
+            root_id: env.root_id,
+            repo_set_root: env.leaf,
+            period_id: env.period_id,
+            recipient: env.recipient,
+            claim_index: env.claim_index,
+            fixed_payout_amount_wei: env.payout,
+            chain_id: env.chain_id,
+            contract_address: env.contract,
+        },
+    };
+    let err = verify(&witness).unwrap_err();
+    let s = format!("{err}");
+    assert!(s.contains("first parent of branch_path[0]") || s.contains("NotFirstParentInBranch"),
+        "expected NotFirstParentInBranch {{ i: 1 }}, got: {s}");
 }

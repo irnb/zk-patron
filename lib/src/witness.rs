@@ -31,6 +31,26 @@ pub struct DagEntry {
     pub raw_commit: Vec<u8>,
 }
 
+/// Optional one-hop dive from the trunk first-parent chain into a PR
+/// branch via `parents[1]` of a merge commit. v1.1 supports a single dive.
+///
+/// Semantics: when present, the SSH commit-signature check runs on
+/// `branch_path[signed_index]` instead of `path[claimed_index]`. The trunk
+/// path remains a complete first-parent window from `end_head` to
+/// `start_head`; the dive only adds a parallel first-parent walk inside
+/// the PR branch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeDive {
+    /// Index in `Witness::path` of the merge commit on the trunk that we
+    /// dive from. `path[merge_index].parents.len()` must be >= 2.
+    pub merge_index: u32,
+    /// First-parent chain inside the PR branch. `branch_path[0]`'s OID
+    /// must equal `path[merge_index].parents[1]`.
+    pub branch_path: Vec<DagEntry>,
+    /// Index in `branch_path` of the claimed signed commit.
+    pub signed_index: u32,
+}
+
 /// Private witness. Field naming matches PROTOCOL.md.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Witness {
@@ -49,8 +69,15 @@ pub struct Witness {
 
     // ---- DAG path: end_head == path[0], start_head == path[N-1] ----
     pub path: Vec<DagEntry>,
-    /// Index in `path` of the claimed (signed) commit.
+    /// Index in `path` of the claimed (signed) commit. Ignored when
+    /// `merge_dive` is `Some(_)` — the dive's `signed_index` selects the
+    /// signed commit in that case.
     pub claimed_index: u32,
+
+    /// Optional one-hop dive into a PR branch via `parents[1]` of a merge
+    /// commit on the trunk. When `None`, behavior is identical to v1.
+    #[serde(default)]
+    pub merge_dive: Option<MergeDive>,
 
     // ---- Fresh claim signature (PEM-armored SSH signature blob) ----
     /// The signature output by `ssh-keygen -Y sign -n zk-git-claim-v1`.
